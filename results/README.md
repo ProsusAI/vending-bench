@@ -5,6 +5,7 @@
 | [`baselines/`](baselines/README.md) | Reference scores: five models over 30 and 365 days on seed 1 (v3), and the scripted operator over both horizons |
 | [`validation/`](validation/README.md) | Integration checks that the Harbor task and the in-process reference agree to the cent |
 | [`two-agent-seed1/`](two-agent-seed1/README.md) | Five operators alone and with a worker, 30 and 365 days, seed 1, every attempt listed (v3) |
+| [`write-once-programs/`](write-once-programs/README.md) | Programs written by a model and run with no model calls, 30 and 365 days, seeds 1-5, every attempt listed (v3) |
 
 > [!NOTE]
 > **The validation runs are still v2.** Benchmark v3.0.0 changed the working
