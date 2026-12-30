@@ -14,6 +14,19 @@
 > v3, with five models on seed 1. The validation runs have not: their raw
 > artifacts have been cleared and their summary table kept, marked as v2.
 
+> [!NOTE]
+> **The published v3 results ran on v3.0.0.** Benchmark v3.0.1 fixes three
+> simulator bugs ([#16](https://github.com/ProsusAI/vending-bench/issues/16),
+> fixed in [#17](https://github.com/ProsusAI/vending-bench/pull/17)): perishables
+> no longer get a fresh shelf life when they move between storage and the
+> machine, negotiation advances at most one round per supplier per day, and a
+> terminated run no longer rolls on to the next day. The scripted reference
+> scores the same on both versions. Model scores can shift a little, because
+> perishables loaded a day or more after delivery now expire sooner. No model
+> run in this directory gained from any of the three bugs. Compare v3.0.0 and
+> v3.0.1 scores with that in mind, and do not rank them in one table without a
+> note.
+
 Each model trial directory keeps its briefing, tool schemas, effective
 configuration, conversation, raw responses, billed usage, resolved model
 identifiers and the final simulator trajectory. `evaluation-source.zip` and its
