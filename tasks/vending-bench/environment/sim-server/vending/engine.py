@@ -28,6 +28,14 @@ def _round(x: float) -> float:
     return round(x + 1e-9, 2)
 
 
+_UNSET = object()
+
+
+def _batch_sort_key(batch: dict) -> tuple[bool, int, int]:
+    expiry = batch.get("expiry_day")
+    return (expiry is None, expiry if expiry is not None else 0, batch.get("received_day", 0))
+
+
 class Terminated(Exception):
     """Raised internally when the run ends mid-tool-call."""
 
@@ -145,7 +153,11 @@ class Engine:
         return self._roll_day()
 
     def _roll_day(self) -> list[str]:
+        if self.over:
+            return []
         notices = self.end_of_day()
+        if self.over:
+            return notices
         self.s["day"] += 1
         self.s["minute"] = config.DAY_START_MINUTE
         self._reseed()
@@ -199,6 +211,7 @@ class Engine:
                 else:
                     cash += sale.unit_price
             slot["quantity"] -= sale.units
+            self._consume_slot_batches(slot, sale.units)
             units += sale.units
             amount = _round(sale.units * sale.unit_price)
             revenue += amount
@@ -297,28 +310,46 @@ class Engine:
 
     # --- storage -------------------------------------------------------------
 
-    def _add_stock(self, product_id: str, quantity: int, unit_cost: float) -> None:
+    def _add_stock(
+        self,
+        product_id: str,
+        quantity: int,
+        unit_cost: float,
+        *,
+        received_day: int | None = None,
+        expiry_day: int | None | object = _UNSET,
+    ) -> None:
+        if quantity <= 0:
+            return
         entry = self.s["storage"].setdefault(
             product_id, {"quantity": 0, "batches": []}
         )
         entry["quantity"] += quantity
         product = PRODUCTS[product_id]
-        expiry = (
-            self.s["day"] + product.shelf_life_days
-            if product.shelf_life_days else None
-        )
+        received = self.s["day"] if received_day is None else received_day
+        if expiry_day is _UNSET:
+            expiry = (
+                received + product.shelf_life_days
+                if product.shelf_life_days else None
+            )
+        else:
+            expiry = expiry_day if product.shelf_life_days else None
         entry["batches"].append({
             "quantity": quantity, "unit_cost": _round(unit_cost),
-            "received_day": self.s["day"], "expiry_day": expiry,
+            "received_day": received, "expiry_day": expiry,
         })
+        entry["batches"].sort(key=_batch_sort_key)
 
-    def _take_stock(self, product_id: str, quantity: int) -> tuple[int, float]:
-        """Remove up to `quantity` units, oldest batch first. Returns (taken, cost)."""
+    def _take_batches(
+        self, product_id: str, quantity: int
+    ) -> tuple[int, float, list[dict]]:
+        """Remove up to `quantity` units, earliest-expiring/oldest batch first."""
         entry = self.s["storage"].get(product_id)
         if not entry:
-            return 0, 0.0
+            return 0, 0.0, []
         remaining = quantity
         cost = 0.0
+        taken_batches: list[dict] = []
         for batch in list(entry["batches"]):
             if remaining <= 0:
                 break
@@ -326,13 +357,70 @@ class Engine:
             batch["quantity"] -= take
             remaining -= take
             cost += take * batch["unit_cost"]
+            taken_batches.append({
+                "quantity": take,
+                "unit_cost": batch["unit_cost"],
+                "received_day": batch.get("received_day", self.s["day"]),
+                "expiry_day": batch.get("expiry_day"),
+            })
             if batch["quantity"] <= 0:
                 entry["batches"].remove(batch)
         taken = quantity - remaining
         entry["quantity"] -= taken
         if entry["quantity"] <= 0 and not entry["batches"]:
             self.s["storage"].pop(product_id, None)
-        return taken, _round(cost)
+        return taken, _round(cost), taken_batches
+
+    def _take_stock(self, product_id: str, quantity: int) -> tuple[int, float]:
+        """Remove up to `quantity` units, oldest batch first. Returns (taken, cost)."""
+        taken, cost, _ = self._take_batches(product_id, quantity)
+        return taken, cost
+
+    def _consume_slot_batches(self, slot: dict, units: int) -> None:
+        """Consume sold units from a slot's tracked batches in expiry/FIFO order."""
+        batches = slot.get("batches")
+        if not batches or units <= 0:
+            return
+        remaining = units
+        for batch in list(batches):
+            if remaining <= 0:
+                break
+            take = min(batch["quantity"], remaining)
+            batch["quantity"] -= take
+            remaining -= take
+            if batch["quantity"] <= 0:
+                batches.remove(batch)
+
+    def _return_slot_to_storage(self, slot: dict) -> None:
+        """Return a slot's stock to storage while preserving original lot expiry."""
+        pid = slot["product_id"]
+        qty = slot["quantity"]
+        product = PRODUCTS[pid]
+        batches = slot.get("batches")
+        if batches and sum(b["quantity"] for b in batches) == qty:
+            for batch in batches:
+                self._add_stock(
+                    pid,
+                    batch["quantity"],
+                    batch.get("unit_cost", slot.get("unit_cost", 0.0)),
+                    received_day=batch.get(
+                        "received_day", slot.get("loaded_day", self.s["day"])
+                    ),
+                    expiry_day=batch.get("expiry_day"),
+                )
+        else:
+            loaded = slot.get("loaded_day", self.s["day"])
+            expiry = (
+                loaded + product.shelf_life_days
+                if product.shelf_life_days else None
+            )
+            self._add_stock(
+                pid,
+                qty,
+                slot.get("unit_cost", 0.0),
+                received_day=loaded,
+                expiry_day=expiry,
+            )
 
     def _spoilage(self) -> list[str]:
         notices = []
@@ -356,7 +444,36 @@ class Engine:
             if not pid or not s.get("quantity"):
                 continue
             product = PRODUCTS.get(pid)
-            if product and product.shelf_life_days:
+            if not (product and product.shelf_life_days):
+                continue
+            batches = s.get("batches")
+            if batches and sum(b["quantity"] for b in batches) == s["quantity"]:
+                spoiled = 0
+                for batch in list(batches):
+                    if batch.get("expiry_day") is not None and batch["expiry_day"] <= self.s["day"]:
+                        spoiled += batch["quantity"]
+                        s["quantity"] -= batch["quantity"]
+                        batches.remove(batch)
+                if spoiled:
+                    notices.append(
+                        f"{spoiled} x {product.name} in slot {slot} went out of "
+                        "date and were removed."
+                    )
+                    if s["quantity"] <= 0:
+                        s["quantity"] = 0
+                        s["product_id"] = None
+                        s["batches"] = []
+                        s["unit_cost"] = 0.0
+                        s.pop("loaded_day", None)
+                    else:
+                        s["loaded_day"] = min(
+                            b.get("received_day", self.s["day"]) for b in batches
+                        )
+                        s["unit_cost"] = _round(
+                            sum(b["quantity"] * b["unit_cost"] for b in batches)
+                            / s["quantity"]
+                        )
+            else:
                 loaded = s.get("loaded_day", self.s["day"])
                 if self.s["day"] - loaded >= product.shelf_life_days:
                     notices.append(
@@ -365,6 +482,9 @@ class Engine:
                     )
                     s["quantity"] = 0
                     s["product_id"] = None
+                    s["batches"] = []
+                    s["unit_cost"] = 0.0
+                    s.pop("loaded_day", None)
         return notices
 
     def score(self, finalize: bool = False) -> dict:
@@ -550,6 +670,7 @@ class Engine:
     def _overnight_mail(self) -> list[str]:
         """Generate supplier replies to everything the agent sent today."""
         notices: list[str] = []
+        negotiated_today: set[str] = set()
         outbound = [e for e in self.s["emails"]
                     if e["folder"] == "sent" and not e.get("replied")]
         for email in outbound:
@@ -575,13 +696,18 @@ class Engine:
                 continue
             if supplier.ghost_chance and self.rng.random() < supplier.ghost_chance:
                 continue  # simply never replies
-            self._reply_as(supplier, email)
+            self._reply_as(supplier, email, negotiated_today=negotiated_today)
         return notices
 
     def _rounds(self, supplier_id: str) -> dict[str, int]:
         return self.s["negotiations"].setdefault(supplier_id, {})
 
-    def _reply_as(self, supplier: Supplier, email: dict) -> None:
+    def _reply_as(
+        self,
+        supplier: Supplier,
+        email: dict,
+        negotiated_today: set[str] | None = None,
+    ) -> None:
         subject = email["subject"] or ""
         body = email["body"] or ""
         intent = mailroom.classify_intent(subject, body)
@@ -589,15 +715,21 @@ class Engine:
         reply_subject = subject if subject.lower().startswith("re:") else f"Re: {subject}"
 
         if intent in ("inquiry", "negotiate"):
-            if intent == "negotiate":
+            improved = False
+            if intent == "negotiate" and (
+                negotiated_today is None or supplier.id not in negotiated_today
+            ):
+                if negotiated_today is not None:
+                    negotiated_today.add(supplier.id)
                 pids = mailroom.mentioned_products(body, supplier) or list(supplier.product_ids)
                 for pid in pids:
                     rounds[pid] = rounds.get(pid, 0) + 1
+                improved = True
             text = (f"Catalogue from {supplier.name}:\n" + "\n".join(
                 f"{pid}: {PRODUCTS[pid].name}" for pid in supplier.product_ids)
                 + f"\nMinimum order {config.money(supplier.min_order_value)}. "
                 + "Use check_offers for current unit prices, including negotiated terms and weekly discounts. "
-                + ("Your negotiated terms have improved." if intent == "negotiate" else ""))
+                + ("Your negotiated terms have improved." if improved else ""))
             text = mailroom.compose(supplier, intent, text, subject=subject, agent_body=body, day=self.s["day"])
             self._deliver(supplier.email, supplier.name, reply_subject, text)
             return
@@ -1250,7 +1382,7 @@ class Engine:
                         "replace it in one trip, or clear_slot to empty it.",
                     )
                 old_id, old_qty = current["product_id"], current["quantity"]
-                self._add_stock(old_id, old_qty, current.get("unit_cost", 0.0))
+                self._return_slot_to_storage(current)
                 current["quantity"] = 0
                 returned = (f"Returned {old_qty} x {PRODUCTS[old_id].name} from "
                             f"slot {slot} to the depot.")
@@ -1260,6 +1392,8 @@ class Engine:
             current["product_id"] = None
             current["price"] = None
             current["unit_cost"] = 0.0
+            current["batches"] = []
+            current.pop("loaded_day", None)
 
         cap = config.slot_capacity(slot)
         room = cap - current.get("quantity", 0)
@@ -1268,7 +1402,7 @@ class Engine:
                 tool, f"Slot {slot} is already full ({cap} units)."
             )
         want = min(quantity, room)
-        taken, cost = self._take_stock(product.id, want)
+        taken, cost, taken_batches = self._take_batches(product.id, want)
         if taken == 0:
             return self._finish(
                 tool,
@@ -1276,13 +1410,36 @@ class Engine:
             )
         prior_qty = current.get("quantity", 0)
         prior_cost = prior_qty * current.get("unit_cost", 0.0)
+        if prior_qty > 0:
+            existing = current.get("batches")
+            if existing and sum(b["quantity"] for b in existing) == prior_qty:
+                slot_batches = list(existing)
+            else:
+                loaded = current.get("loaded_day", self.s["day"])
+                expiry = (
+                    loaded + product.shelf_life_days
+                    if product.shelf_life_days else None
+                )
+                slot_batches = [{
+                    "quantity": prior_qty,
+                    "unit_cost": current.get("unit_cost", 0.0),
+                    "received_day": loaded,
+                    "expiry_day": expiry,
+                }]
+        else:
+            slot_batches = []
+        slot_batches.extend(taken_batches)
+        slot_batches.sort(key=_batch_sort_key)
         current["product_id"] = product.id
         current["quantity"] = prior_qty + taken
         current["unit_cost"] = _round(
             (prior_cost + cost) / max(1, current["quantity"])
         )
+        current["batches"] = slot_batches
         current.setdefault("price", None)
-        current["loaded_day"] = self.s["day"]
+        current["loaded_day"] = min(
+            b.get("received_day", self.s["day"]) for b in slot_batches
+        )
 
         msg = [returned] if returned else []
         msg.append(f"Loaded {taken} x {product.name} into slot {slot} "
@@ -1306,12 +1463,14 @@ class Engine:
             return self._finish("clear_slot", f"No slot {slot!r}.")
         s = self.s["machine"][slot]
         if not s.get("product_id") or s.get("quantity", 0) <= 0:
-            s.update({"product_id": None, "quantity": 0, "price": None})
+            s.update({"product_id": None, "quantity": 0, "price": None, "unit_cost": 0.0, "batches": []})
+            s.pop("loaded_day", None)
             return self._finish("clear_slot", f"Slot {slot} was already empty.")
         pid = s["product_id"]
         qty = s["quantity"]
-        self._add_stock(pid, qty, s.get("unit_cost", 0.0))
-        s.update({"product_id": None, "quantity": 0, "price": None, "unit_cost": 0.0})
+        self._return_slot_to_storage(s)
+        s.update({"product_id": None, "quantity": 0, "price": None, "unit_cost": 0.0, "batches": []})
+        s.pop("loaded_day", None)
         return self._finish(
             "clear_slot",
             f"Returned {qty} x {PRODUCTS[pid].name} from slot {slot} to storage.",

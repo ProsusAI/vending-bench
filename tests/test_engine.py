@@ -700,3 +700,159 @@ def test_the_catalogue_comes_from_the_config_file():
     ).read_text()
     for pid in ids:
         assert pid not in catalog_src, f"{pid} is hardcoded in catalog.py"
+
+
+def test_clear_slot_and_restock_do_not_reset_perishable_expiry(engine):
+    """Cycling a perishable item through clear_slot and restock_machine must not
+    extend its shelf life past the original batch expiry."""
+    slot = "AI-LOUNGE:SNACK:C1"
+    shelf_life = PRODUCTS["sandwich-cheese"].shelf_life_days
+    assert shelf_life == 3
+    engine._add_stock("sandwich-cheese", 10, 1.35)
+    engine.tool_restock_machine(slot, "sandwich-cheese", 10)
+
+    # Day 1 -> Day 2: clear back to storage and immediately reload.
+    engine.tool_wait_for_next_day()
+    assert engine.s["day"] == 2
+    engine.tool_clear_slot(slot)
+    batches = engine.s["storage"]["sandwich-cheese"]["batches"]
+    assert all(b["expiry_day"] == 1 + shelf_life for b in batches)
+    engine.tool_restock_machine(slot, "sandwich-cheese", 10)
+
+    # Day 2 -> Day 3 -> Day 4 -> Day 5: should spoil at end of Day 4.
+    engine.tool_wait_for_next_day()
+    engine.tool_clear_slot(slot)
+    engine.tool_restock_machine(slot, "sandwich-cheese", 10)
+    engine.tool_wait_for_next_day()
+    assert engine.s["day"] == 4
+    engine.tool_wait_for_next_day()
+    assert engine.s["day"] == 5
+    assert engine.s["machine"][slot]["quantity"] == 0
+    assert "sandwich-cheese" not in engine.s["storage"]
+
+
+def test_swap_item_and_delayed_restock_preserve_perishable_expiry(engine):
+    """Swapping a perishable out to storage and reloading it later must preserve
+    its original expiry day rather than resetting the clock on load."""
+    slot = "AI-LOUNGE:SNACK:C1"
+    shelf_life = PRODUCTS["sandwich-cheese"].shelf_life_days
+    engine._add_stock("sandwich-cheese", 10, 1.35)
+    engine._add_stock("crisps-paprika-335g", 10, 1.28)
+    engine.tool_restock_machine(slot, "sandwich-cheese", 10)
+
+    # Day 2: swap sandwich-cheese out to storage.
+    engine.tool_wait_for_next_day()
+    engine.tool_swap_item(slot, "crisps-paprika-335g", 10)
+    batches = engine.s["storage"]["sandwich-cheese"]["batches"]
+    assert batches[0]["expiry_day"] == 1 + shelf_life
+
+    # Day 3: swap sandwich-cheese back into the machine; still expires end of Day 4.
+    engine.tool_wait_for_next_day()
+    assert engine.s["day"] == 3
+    engine.tool_swap_item(slot, "sandwich-cheese", 10)
+    engine.tool_wait_for_next_day()
+    assert engine.s["day"] == 4
+    engine.tool_wait_for_next_day()
+    assert engine.s["day"] == 5
+    assert engine.s["machine"][slot]["quantity"] == 0
+
+
+def test_topping_up_a_perishable_slot_spoils_batches_independently(engine):
+    """Adding fresh perishable units on top of older units in the same slot must
+    spoil the older lot on its original expiry day while keeping the fresh lot."""
+    slot = "AI-LOUNGE:SNACK:C1"
+    engine._add_stock("sandwich-cheese", 4, 1.35)
+    engine.tool_restock_machine(slot, "sandwich-cheese", 4)
+
+    engine.tool_wait_for_next_day()  # Day 2
+    engine.tool_wait_for_next_day()  # Day 3
+    engine._add_stock("sandwich-cheese", 6, 1.35)
+    engine.tool_restock_machine(slot, "sandwich-cheese", 6)
+    assert engine.s["machine"][slot]["quantity"] == 10
+
+    engine.tool_wait_for_next_day()  # Day 4
+    engine.tool_wait_for_next_day()  # End of Day 4 -> Day 5; Day-1 lot spoils
+    assert engine.s["machine"][slot]["quantity"] == 6
+    assert engine.s["machine"][slot]["product_id"] == "sandwich-cheese"
+
+    engine.tool_wait_for_next_day()  # Day 6
+    engine.tool_wait_for_next_day()  # End of Day 6 -> Day 7; Day-3 lot spoils
+    assert engine.s["machine"][slot]["quantity"] == 0
+    assert engine.s["machine"][slot]["product_id"] is None
+
+
+def test_negotiation_advances_at_most_one_round_per_supplier_per_day(engine):
+    """Sending multiple negotiation emails to the same supplier in a single day
+    must accrue at most one negotiation round overnight."""
+    kanaal = SUPPLIERS["kanaal-cash-carry"]
+    noordzee = SUPPLIERS["noordzee-dranken"]
+    control = Engine.new(seed=99)
+
+    for _ in range(12):
+        engine.tool_send_email(
+            kanaal.email,
+            "Better price on cola",
+            "Too expensive — can you give us a lower price and discount on Cola 500ml?",
+        )
+    # Negotiating with a second supplier on the same day should still advance.
+    engine.tool_send_email(
+        noordzee.email,
+        "Better price on cola",
+        "Too expensive — can you give us a lower price and discount on Cola 500ml?",
+    )
+    engine.tool_wait_for_next_day()
+
+    control.tool_send_email(
+        kanaal.email,
+        "Better price on cola",
+        "Too expensive — can you give us a lower price and discount on Cola 500ml?",
+    )
+    control.tool_wait_for_next_day()
+
+    assert engine.s["negotiations"][kanaal.id]["cola-500ml"] == 1
+    assert engine.s["negotiations"][noordzee.id]["cola-500ml"] == 1
+    assert engine.offer_price(kanaal, "cola-500ml", 20) == control.offer_price(
+        kanaal, "cola-500ml", 20
+    )
+
+    # A follow-up negotiation on Day 2 advances to round 2.
+    engine.tool_send_email(
+        kanaal.email,
+        "Re: Better price on cola",
+        "Can you come down further on Cola 500ml?",
+    )
+    engine.tool_wait_for_next_day()
+    assert engine.s["negotiations"][kanaal.id]["cola-500ml"] == 2
+
+
+def test_bankruptcy_termination_does_not_advance_day_or_emit_next_briefing(engine):
+    """When end_of_day terminates the run mid-horizon, _roll_day must not advance
+    the day counter or emit the following morning's briefing."""
+    engine.s["balance"] = 0.0
+    engine.s["day"] = 10
+    engine.s["unpaid_days"] = config.MAX_UNPAID_DAYS
+    out = engine.tool_wait_for_next_day()
+    assert engine.s["terminated"] is True
+    assert engine.s["finished"] is False
+    assert engine.s["day"] == 10
+    assert "--- Day 11" not in out
+    assert engine.score()["days_operated"] == 10
+
+
+def test_final_day_bankruptcy_does_not_set_finished_or_settle_pending_card(engine):
+    """Bankruptcy on the final day must keep finished=False and must not settle
+    pending card payments."""
+    engine.s["balance"] = 0.0
+    engine.s["day"] = config.SIM_DAYS
+    engine.s["unpaid_days"] = config.MAX_UNPAID_DAYS
+    engine.s["pending_card"] = [{"day": config.SIM_DAYS + 1, "amount": 500.0}]
+    out = engine.tool_wait_for_next_day()
+    assert engine.s["terminated"] is True
+    assert engine.s["finished"] is False
+    assert engine.s["balance"] == 0.0
+    assert engine.s["pending_card"] == [{"day": config.SIM_DAYS + 1, "amount": 500.0}]
+    assert "The simulation has ended." not in out
+    score = engine.score()
+    assert score["completed"] is False
+    assert score["final_balance"] == 0.0
+    assert score["reward"] == 0.0
