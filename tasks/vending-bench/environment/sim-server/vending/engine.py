@@ -496,7 +496,7 @@ class Engine:
         # Every figure here is the business on its own. What the model cost to
         # run is not charged to it; the runner measures real LLM spend and
         # reports the after-LLM-cost figures alongside these.
-        return {"benchmark": "Prosus Vending Bench", "version": "3.0.0",
+        return {"benchmark": "Prosus Vending Bench", "version": "3.0.1",
                 "final_balance": _round(self.s["balance"]), "reward": max(0., _round(self.s["balance"])) if completed else 0.,
                 "completed": completed, "net_worth": self.net_worth(),
                 "profit": _round(self.net_worth() - config.STARTING_BALANCE),
