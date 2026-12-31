@@ -254,7 +254,8 @@ async def play(model, seed, args, catalog):
             del os.environ[key]
     os.environ.update(VENDING_SEED=str(seed), VENDING_SIM_DAYS=str(args.days),
                       VENDING_STATE_PATH=str(out / 'live-state.json'),
-                      VENDING_RESUME='1' if resuming else '0')
+                      VENDING_RESUME='1' if resuming else '0',
+                      VENDING_SET=f'clock.overflow={args.clock_overflow}')
     if args.days == 365:
         os.environ['VENDING_CONFIG'] = str(SIM / 'variants/full-year.toml')
     sys.path[:0] = [str(SIM), str(ROOT / 'scripts')]
@@ -271,6 +272,7 @@ async def play(model, seed, args, catalog):
         write_json(out / 'harness.json', {
             'harness': 'Operator and worker team: OpenRouter chat completions + in-process FastMCP client',
             'model_requested': model, 'worker_model': args.worker,
+            'clock_overflow': args.clock_overflow,
             'operator_tools': 'The 22 MCP business tools minus restock_machine, swap_item, clear_slot '
                               'and set_price, plus run_sub_agent and chat_with_sub_agent',
             'worker_tools': sorted(WORKER_TOOLS), 'budget_usd': args.per_run_budget[model],
@@ -384,7 +386,8 @@ def report(output):
     lines = ['# Vending Bench — operator and worker teams', '',
              f"{manifest['days']}-day challenge; seeds {manifest['seeds']}; worker "
              f"`{manifest['worker']}`; budget per trial (USD, operator and worker together): "
-             + ', '.join(f'{m} ${b:g}' for m, b in manifest['run_budget_usd'].items()) + '.', '',
+             + ', '.join(f'{m} ${b:g}' for m, b in manifest['run_budget_usd'].items()) + '.'
+             + single.rule_label(manifest), '',
              'Each operator gets the business tools except the four machine tools, plus a worker '
              'it instructs with run_sub_agent. The worker has only the machine tools. Same world, '
              'briefing and seeds as the single-agent runner. Incomplete and bankrupt trials score '
@@ -421,6 +424,9 @@ def main():
     ap.add_argument('--keep-open-on-error', action=argparse.BooleanOptionalAction, default=True,
                     help='On an API error, leave the trial open for --resume (default) '
                          'instead of scoring it zero')
+    ap.add_argument('--clock-overflow', choices=['roll', 'refuse'], default='roll',
+                    help='A call that runs past closing time: "roll" lets it end the day (the '
+                         'benchmark rule), "refuse" turns it away. Scores are not comparable')
     ap.add_argument('--env-file', type=Path)
     ap.add_argument('--output', type=Path, required=True)
     args = ap.parse_args()
@@ -452,6 +458,7 @@ def main():
         manifest = json.loads(manifest_path.read_text())
         args.source_hash = manifest['source_sha256']
         args.per_run_budget = manifest['run_budget_usd']
+        args.clock_overflow = manifest.get('clock_overflow', 'roll')  # a run keeps its rule
     else:
         args.output.mkdir(parents=True, exist_ok=False)
         args.source_hash = _source_archive(args.output)
@@ -459,7 +466,7 @@ def main():
         write_json(args.output / 'models.json', {m: catalog[m] for m in [*args.models, args.worker]})
         write_json(manifest_path, {
             'setup': 'team', 'models': args.models, 'worker': args.worker, 'seeds': args.seeds,
-            'days': args.days, 'run_budget_usd': budgets,
+            'days': args.days, 'clock_overflow': args.clock_overflow, 'run_budget_usd': budgets,
             'total_budget_usd': sum(budgets.values()) * len(args.seeds),
             'trials': len(args.models) * len(args.seeds),
             'source_sha256': args.source_hash,

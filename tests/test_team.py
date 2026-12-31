@@ -62,7 +62,8 @@ team.httpx.AsyncClient = API
 row = {'pricing': {'prompt': '0.000001', 'completion': '0.000001'}, 'supported_parameters': ['tools']}
 args = SimpleNamespace(output=out, days=30, per_run_budget={'test/operator': 1}, timeout=60, max_turns=0,
     max_worker_steps=5, max_tokens=100, context_chars=60000, worker_context_chars=30000,
-    worker='test/worker', resume=mode == 'resume', keep_open_on_error=True, source_hash='test')
+    worker='test/worker', resume=mode == 'resume', keep_open_on_error=True, source_hash='test',
+    clock_overflow='roll')
 if mode == 'budget':
     args.per_run_budget = {'test/operator': 0.0000001}
 record = asyncio.run(team.play('test/operator', 1, args,

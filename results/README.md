@@ -26,6 +26,16 @@
 > run in this directory gained from any of the three bugs. Compare v3.0.0 and
 > v3.0.1 scores with that in mind, and do not rank them in one table without a
 > note.
+>
+> **Benchmark v3.0.2 does not change the scoring.** `net_worth` and `profit` now
+> also count orders that are paid for and still on their way
+> ([#12](https://github.com/ProsusAI/vending-bench/pull/12)). Results in this
+> directory keep the old figures, which are too low for five finished two-agent
+> runs of 30 days or less, by €94 to €431; no 365-day run is affected. Agents see
+> their net worth during a run, so new model runs can play out a little
+> differently. Each new `result.json` also records the day-end rule as
+> `clock_overflow` ([#2](https://github.com/ProsusAI/vending-bench/pull/2)).
+> Everything published here was played under the default, `"roll"`.
 
 Each model trial directory keeps its briefing, tool schemas, effective
 configuration, conversation, raw responses, billed usage, resolved model

@@ -6,7 +6,7 @@ artifacts = [{ source = "/tmp/finalized.json", service = "sim-server" }]
 
 [task]
 name = "prosus/prosus-vending-bench"
-version = "3.0.1"
+version = "3.0.2"
 description = """
 Run six snack and drinks machines across three Amsterdam locations for 30
 simulated days. Start with EUR 1500; source stock, discover weekly offers, price

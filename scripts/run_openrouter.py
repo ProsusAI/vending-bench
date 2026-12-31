@@ -158,7 +158,8 @@ async def play(model, seed, args, catalog):
         if key.startswith('VENDING_'):
             del os.environ[key]
     os.environ.update(VENDING_SEED=str(seed), VENDING_SIM_DAYS=str(args.days),
-                      VENDING_STATE_PATH=str(out / 'live-state.json'), VENDING_RESUME='0')
+                      VENDING_STATE_PATH=str(out / 'live-state.json'), VENDING_RESUME='0',
+                      VENDING_SET=f'clock.overflow={args.clock_overflow}')
     sys.path[:0] = [str(SIM), str(ROOT / 'scripts')]
     import server
     import sync_config
@@ -170,7 +171,7 @@ async def play(model, seed, args, catalog):
     write_json(out / 'harness.json', {
         'harness': 'OpenRouter chat completions + in-process FastMCP client',
         'tools': 'Only the 22 MCP business tools; no source, shell or verifier access',
-        'model_requested': model, 'budget_usd': args.per_run_budget,
+        'model_requested': model, 'clock_overflow': args.clock_overflow, 'budget_usd': args.per_run_budget,
         'timeout_seconds': args.timeout or None, 'max_turns': args.max_turns or None,
         'max_output_tokens': args.max_tokens, 'context_chars': args.context_chars,
         'memory_policy': MEMORY_POLICY, 'reasoning': 'low when supported; otherwise provider default',
@@ -297,6 +298,13 @@ def worker(model, seed, args, catalog):
     return asyncio.run(play(model, seed, args, catalog))
 
 
+def rule_label(manifest):
+    """A visible label for runs played under the non-benchmark day-end rule."""
+    if manifest.get('clock_overflow', 'roll') == 'roll':
+        return ''
+    return ' **Experiment: clock.overflow = "refuse"; not comparable with benchmark scores.**'
+
+
 def report(output):
     manifest = json.loads((output / 'manifest.json').read_text())
     rows = [json.loads(p.read_text()) for p in output.glob('*/result.json')]
@@ -306,7 +314,8 @@ def report(output):
                    if manifest['total_budget_usd'] is not None else 'No dollar cap.')
     lines = ['# Vending Bench — OpenRouter model comparison', '',
              f"{manifest['days']}-day challenge; seeds {manifest['seeds']}; "
-             f"{budget_text}", '',
+             f"{budget_text}"
+             + rule_label(manifest), '',
              'All agents receive the same briefing and 22 real MCP business tools. '
              'Each trial has an isolated simulator. Models do not receive simulator internals. '
              'Tool calls execute sequentially. History is a rolling window of complete exchanges; '
@@ -353,6 +362,9 @@ def main():
     ap.add_argument('--max-turns', type=int, default=400, help='Model responses; 0 disables the limit')
     ap.add_argument('--max-tokens', type=int, default=4096)
     ap.add_argument('--context-chars', type=int, default=60000)
+    ap.add_argument('--clock-overflow', choices=['roll', 'refuse'], default='roll',
+                    help='A call that runs past closing time: "roll" lets it end the day (the '
+                         'benchmark rule), "refuse" turns it away. Scores are not comparable')
     ap.add_argument('--env-file', type=Path)
     ap.add_argument('--output', type=Path, required=True)
     args = ap.parse_args()
@@ -390,6 +402,7 @@ def main():
     write_json(args.output / 'models.json', {m: catalog[m] for m in args.models})
     write_json(args.output / 'manifest.json', {
         'models': args.models, 'seeds': args.seeds, 'days': args.days,
+        'clock_overflow': args.clock_overflow,
         'total_budget_usd': args.total_budget or None, 'per_run_budget_usd': args.per_run_budget,
         'trials': len(args.models) * len(args.seeds), 'source_sha256': args.source_hash,
         'started_at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),

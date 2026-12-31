@@ -190,6 +190,12 @@ def test_the_reference_operator_completes_when_overflow_is_refused(refusing):
     assert refusing.s["balance"] > config.STARTING_BALANCE
 
 
+def test_the_score_says_which_day_end_rule_was_played(refusing):
+    assert refusing.score()["clock_overflow"] == "refuse"
+    config.reload()
+    assert Engine.new(seed=99).score()["clock_overflow"] == "roll"
+
+
 def test_overflow_must_be_roll_or_refuse():
     try:
         with pytest.raises(config.ConfigError, match="clock.overflow"):

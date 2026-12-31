@@ -115,7 +115,8 @@ class API:
         return Response()
 runner.httpx.AsyncClient = API
 args = SimpleNamespace(output=Path(sys.argv[1]), days=30, per_run_budget=1,
-    timeout=30, max_turns=3, max_tokens=100, context_chars=60000, source_hash='test')
+    timeout=30, max_turns=3, max_tokens=100, context_chars=60000, source_hash='test',
+    clock_overflow='roll')
 if mode == 'budget': args.per_run_budget = 0.0000001
 if mode == 'unlimited':
     args.per_run_budget = None
