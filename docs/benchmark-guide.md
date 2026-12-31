@@ -299,6 +299,11 @@ nothing, and only `wait_for_next_day` ends a day. That suits several agents
 sharing the one clock, where one agent's call could otherwise end the day under
 another, who would then close the next day too.
 
+Both run scripts take `--clock-overflow refuse` to play a trial under that rule.
+Every `result.json` records the rule as `clock_overflow`: `"roll"` is the
+benchmark rule, and `"refuse"` marks an experiment whose scores are not
+comparable with it.
+
 ## Scoring and integrity
 
 **Reward = final bank balance, floored at zero, only after successful
