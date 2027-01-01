@@ -438,6 +438,60 @@ def test_runs_are_reproducible_for_a_fixed_seed():
 # --- regressions -------------------------------------------------------------
 # Each test below pins a bug that shipped once. Keep them.
 
+def _year_of_events(seed, weekly_order):
+    """Weather and supplier failures over a year, with money never the limit."""
+    config.reload(environ={"VENDING_SIM_DAYS": "365"})
+    try:
+        engine, weather = Engine.new(seed), []
+        while not engine.over:
+            engine.s["balance"] = 100_000.0
+            if weekly_order and engine.s["day"] % 7 == 1:
+                engine._purchase("premium-vend-partners", {"cola-500ml": 300})
+            weather.append(engine.s["weather"])
+            engine._roll_day()
+        return weather, engine.s["events"]
+    finally:
+        config.reload()
+
+
+def test_an_order_does_not_change_the_weather_or_which_suppliers_fail():
+    """All of a day's chance events used to share one random stream, so a
+    delivery moved every draw after it. Seeds 3, 6 and 10 all played out
+    differently because of one weekly order."""
+    for seed in (3, 6, 10):
+        assert _year_of_events(seed, False) == _year_of_events(seed, True)
+
+
+def test_short_shipments_do_not_depend_on_the_weather():
+    """The draw that picked the weather was replayed for the first delivery of
+    the night, so in January a line could only arrive short on a cold day."""
+    short = {True: 0, False: 0}
+    for seed in range(1, 401):
+        engine = Engine.new(seed)
+        engine.tool_wait_for_next_day()
+        engine.s["balance"] = 1000.0
+        order = engine._purchase("premium-vend-partners", {"cola-500ml": 300})["order_id"]
+        engine.s["orders"][order]["delivery_day"] = 2
+        cold = engine.s["weather"] == "cold"
+        short[cold] += "arrived short" in engine.tool_wait_for_next_day()
+    assert short[True] > 20 and short[False] > 20
+
+
+def test_reloading_the_state_mid_day_does_not_change_what_happens_next():
+    """A restarted container resumes from the saved state. It used to restart
+    the day's random stream too, so the next order got a different lead time."""
+    def delivery_days(restart):
+        engine = Engine.new(3)
+        days = []
+        for _ in range(4):
+            engine.s["balance"] = 1000.0
+            days.append(engine._purchase("bakker-en-zoon", {"sandwich-cheese": 100})["delivery_day"])
+            if restart:
+                engine = Engine(json.loads(json.dumps(engine.s)))
+        return days
+    assert delivery_days(restart=True) == delivery_days(restart=False)
+
+
 def test_slow_sellers_are_rare_rather_than_impossible():
     """Plain round() made every line under half a unit a day unsellable.
 
