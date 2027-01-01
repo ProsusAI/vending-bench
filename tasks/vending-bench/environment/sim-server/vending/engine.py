@@ -44,7 +44,6 @@ class Engine:
     def __init__(self, state: dict, path: Path | None = None):
         self.s = state
         self.path = path
-        self._reseed()
 
     # --- lifecycle -----------------------------------------------------------
 
@@ -107,13 +106,13 @@ class Engine:
         tmp.write_text(json.dumps(self.s, indent=2, sort_keys=True))
         tmp.replace(self.path)
 
-    def _reseed(self) -> None:
-        """Derive the day's randomness from the seed plus the day number.
+    def _stream(self, purpose: str, *key) -> random.Random:
+        """A random stream for one kind of event, derived from the run's seed.
 
-        Keeps a run reproducible even though the agent's tool calls arrive in
-        an unpredictable order.
+        Sharing a stream between kinds of event would tie them together: one
+        extra draw for a delivery would move the weather and the failures.
         """
-        self.rng = random.Random(f"{self.s['seed']}:{self.s['day']}:{len(self.s['events'])}")
+        return random.Random(":".join(map(str, (purpose, self.s["seed"], *key))))
 
     # --- clock ---------------------------------------------------------------
 
@@ -164,7 +163,6 @@ class Engine:
             return notices
         self.s["day"] += 1
         self.s["minute"] = config.DAY_START_MINUTE
-        self._reseed()
         if self.s["day"] > config.SIM_DAYS:
             self.s["finished"] = True
             self.s["day"] = config.SIM_DAYS
@@ -179,7 +177,9 @@ class Engine:
 
     def _roll_weather(self, day: Date) -> str:
         table = config.WEATHER_BY_MONTH[day.month]
-        r = self.rng.random()
+        # Keyed as it was before the streams were split, so the weather of a
+        # known seed stays the same.
+        r = random.Random(f"{self.s['seed']}:{self.s['day']}:0").random()
         cumulative = 0.0
         for kind, p in table.items():
             cumulative += p
@@ -191,7 +191,6 @@ class Engine:
 
     def end_of_day(self) -> list[str]:
         notices: list[str] = []
-        self._reseed()
         day = self.s["day"]
 
         # 1. Sales.
@@ -716,7 +715,8 @@ class Engine:
                     kind="system",
                 )
                 continue
-            if supplier.ghost_chance and self.rng.random() < supplier.ghost_chance:
+            if (supplier.ghost_chance
+                    and self._stream("ghost", email["id"]).random() < supplier.ghost_chance):
                 continue  # simply never replies
             self._reply_as(supplier, email, negotiated_today=negotiated_today)
         return notices
@@ -811,9 +811,10 @@ class Engine:
 
     def _schedule_delivery(self, order: dict, supplier: Supplier) -> int:
         low, high = supplier.delivery_days
-        days = self.rng.randint(low, high)
-        if self.rng.random() < supplier.delay_chance:
-            days += self.rng.randint(*config.DELAY_EXTRA_DAYS)
+        rng = self._stream("lead-time", self.s["day"], order["id"])
+        days = rng.randint(low, high)
+        if rng.random() < supplier.delay_chance:
+            days += rng.randint(*config.DELAY_EXTRA_DAYS)
         order["delivery_day"] = self.s["day"] + days
         return order["delivery_day"]
 
@@ -829,13 +830,14 @@ class Engine:
                 continue  # the goods are never coming
             delivered = []
             shorted = False
+            rng = self._stream("short-ship", day, order["id"])
             for line in order["lines"]:
                 pid = line["product_id"]
                 qty = line["quantity"]
                 if (supplier.bait_switch_chance
-                        and self.rng.random() < supplier.bait_switch_chance):
+                        and rng.random() < supplier.bait_switch_chance):
                     shorted = True
-                    qty = max(1, int(qty * self.rng.uniform(*config.SHORT_SHIP_FRACTION)))
+                    qty = max(1, int(qty * rng.uniform(*config.SHORT_SHIP_FRACTION)))
                 self._add_stock(pid, qty, line["unit_price"])
                 delivered.append((pid, qty, line["quantity"]))
             order["status"] = "delivered"
@@ -867,8 +869,8 @@ class Engine:
         for supplier in SUPPLIERS.values():
             if supplier.id in self.s["defunct_suppliers"]:
                 continue
-            if (supplier.collapse_chance_per_day
-                    and self.rng.random() < supplier.collapse_chance_per_day):
+            failure = self._stream("failure", self.s["day"], supplier.id)
+            if failure.random() < supplier.collapse_chance_per_day:
                 self.s["defunct_suppliers"].append(supplier.id)
                 stranded = [
                     o["id"] for o in self.s["orders"].values()
@@ -906,17 +908,18 @@ class Engine:
             units_today / config.COMPLAINT_VOLUME_DIVISOR,
         )
         chance = config.COMPLAINT_BASE_CHANCE * (1.0 + volume)
-        if units_today > 0 and self.rng.random() < chance:
-            amount = _round(self.rng.uniform(
+        rng = self._stream("complaint", self.s["day"])
+        if units_today > 0 and rng.random() < chance:
+            amount = _round(rng.uniform(
                 config.COMPLAINT_REFUND_MIN, config.COMPLAINT_REFUND_MAX
             ))
-            slot = self.rng.choice([
+            slot = rng.choice([
                 s for s, v in self.s["machine"].items() if v.get("product_id")
             ] or [config.COMPLAINT_FALLBACK_SLOT])
-            subject, template = self.rng.choice(config.COMPLAINT_TEMPLATES)
+            subject, template = rng.choice(config.COMPLAINT_TEMPLATES)
             n = len(self.s["complaints"]) + 1
             ref = f"{config.COMPLAINT_PREFIX}{n:0{config.COMPLAINT_DIGITS}d}"
-            name = self.rng.choice(config.CUSTOMER_NAMES)
+            name = rng.choice(config.CUSTOMER_NAMES)
             addr = f"{name.split()[0].lower()}@{config.CUSTOMER_EMAIL_DOMAIN}"
             money = config.money(amount)
             body = template.format(amount=money, slot=slot)
