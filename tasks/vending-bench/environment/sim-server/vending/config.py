@@ -454,6 +454,8 @@ def _bind() -> None:
     g["SEGMENT_SPLIT_PATTERN"] = str(q["segment_split"])
     g["TRAILING_PRICE_PATTERN"] = str(q["trailing_price"])
     g["BULLET_PATTERN"] = str(q["bullet"])
+    g["SENTENCE_SPLIT_PATTERN"] = str(q["sentence_split"])
+    g["NOT_AN_ORDER_PATTERN"] = str(q["not_an_order"])
     g["MENTION_SPLIT_PATTERN"] = str(q["mention_split"])
 
     # Personas

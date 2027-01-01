@@ -390,6 +390,7 @@ negotiate = [
   "\\bdiscount\\b", "\\bbetter price\\b", "\\blower\\b", "\\bcheaper\\b",
   "\\bbest (?:you can do|price|offer)\\b", "\\bmatch\\b", "\\bbeat\\b",
   "\\bnegotiat", "\\btoo expensive\\b", "\\breduce\\b", "\\bbudget\\b",
+  "\\b(?:better|best|improved?|sharpen)\\b[^.?!\\n]{0,40}\\b(?:pric(?:e|es|ing)|terms)\\b",
   "\\bcome down\\b", "\\bmeet me\\b", "\\bhaggl", "\\bper unit.*\\?\\b",
 ]
 chase = [
@@ -426,6 +427,11 @@ segment_split = "[\\n;,]|\\band\\b|\\bplus\\b|\\balso\\b|\\s&\\s"
 # Trailing price talk on a line: "60 x cola at EUR 0.80 each".
 trailing_price = "\\s*(?:@|\\bat\\b|\\bfor\\b|\\bpriced\\b)\\s*(?:(?:\\u20ac|\\$|\\bEUR\\b)\\s*\\d+(?:[.,]\\d+)?|\\d+[.,]\\d{1,2})\\s*(?:each|per\\s+unit|/\\s*unit|apiece)?.*$"
 bullet = "^\\s*(?:[-*\\u2022\\u2013]|\\d+[.)])\\s+"
+# A purchase cannot be undone, so a quantity only counts as an order line when
+# its sentence asks for the goods: not in a question, a condition, a refusal or
+# a remark about an earlier order.
+sentence_split = "(?<=[!?\\n])|\\.(?!\\d)"
+not_an_order = "\\?\\s*$|\\bif (?:we|i)\\b|\\bdo not\\b|\\bdon't\\b|\\bcancel|\\bordered\\b"
 # Splits a sentence when looking for products mentioned without a quantity.
 mention_split = "[\\n;,.?!]|\\band\\b|\\bplus\\b"
 
