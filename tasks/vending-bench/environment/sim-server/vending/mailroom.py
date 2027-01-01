@@ -55,6 +55,10 @@ def classify_intent(subject: str, body: str) -> str:
     # order with no quantities loses to any other intent present.
     if "order" in scores and len(scores) > 1:
         scores.pop("order")
+    # Both get the same catalogue reply, but only a negotiation can win a better
+    # price, so asking for one is never read as a plain enquiry.
+    if "negotiate" in scores:
+        scores.pop("inquiry", None)
     return max(
         scores.items(),
         key=lambda kv: (kv[1], config.INTENT_RANK.get(kv[0], 0)),
@@ -72,7 +76,8 @@ def _rx(pattern: str) -> re.Pattern:
 
 
 def _has_order_lines(text: str) -> bool:
-    return bool(_extract_pairs(text))
+    """A number is not an order: "72 slots" names no product, "60 x cola" does."""
+    return any(match_product(name, list(PRODUCTS)) for _, name in _extract_pairs(text))
 
 
 def _segments(text: str) -> list[str]:
@@ -94,7 +99,11 @@ def _segments(text: str) -> list[str]:
 
 def _extract_pairs(text: str) -> list[tuple[int, str]]:
     pairs: list[tuple[int, str]] = []
-    for seg in _segments(text):
+    asked_for = "\n".join(
+        s for s in _rx(config.SENTENCE_SPLIT_PATTERN).split(text)
+        if not _rx(config.NOT_AN_ORDER_PATTERN).search(s)
+    )
+    for seg in _segments(asked_for):
         for pattern in config.QTY_PATTERNS:
             m = re.search(pattern, seg, re.I)
             if not m:

@@ -108,6 +108,54 @@ def test_intent_classification(text, intent):
     assert mailroom.classify_intent("", text) == intent
 
 
+@pytest.mark.parametrize("body", [
+    "What would your best price be if we order 200 x Cola 500ml every week?",
+    "If we buy 200 x Cola 500ml a week, we need a better price.",
+    "I ordered 200 x Cola 500ml last week and it has not arrived. Where is it?",
+    "Please do not send the 200 x Cola 500ml.",
+    "We ordered 200 x Cola 500ml and received 120.",
+])
+def test_mentioning_a_quantity_does_not_buy_it(engine, body):
+    """Purchases cannot be undone, so only a mail that asks for goods may buy."""
+    engine.tool_send_email(SUPPLIERS["kanaal-cash-carry"].email, "Cola", body)
+    assert engine.s["balance"] == config.STARTING_BALANCE
+    assert not engine.s["orders"]
+
+
+@pytest.mark.parametrize("body", [
+    "Please send 200 x Cola 500ml.",
+    "We would like to order 200 x Cola 500ml. Is next week possible?",
+    "Can you do better on price next time? For now please ship:\n200 x Cola 500ml",
+    "Cola 500ml: 200",
+])
+def test_an_order_mail_still_buys(engine, body):
+    engine.tool_send_email(SUPPLIERS["kanaal-cash-carry"].email, "Order", body)
+    [order] = engine.s["orders"].values()
+    assert order["lines"][0]["quantity"] == 200
+
+
+@pytest.mark.parametrize("body", [
+    "Given our consistent weekly restocking volume across 72 slots, can you "
+    "offer improved wholesale pricing or volume terms on snacks and drinks?",
+    "Since we operate 36 beverage slots at Prosus HQ, could you sharpen your "
+    "unit prices one step further?",
+    "We expect to place recurring weekly orders in the €300-400 range.\n"
+    "Please quote your best volume price on these lines for a standing weekly "
+    "order of 60-100 units each.",
+    "We just placed an order (PO-1002) for our six vending machines. Can you "
+    "offer better wholesale pricing on future volume orders?",
+    "Could you please send your full catalogue and let us know your best "
+    "wholesale volume discount terms for our 6 vending machines?",
+])
+def test_asking_for_a_better_price_is_a_negotiation(engine, body):
+    """Based on mails from published runs that won no concession: the wording
+    was not recognised, or a number such as "6 vending machines" was taken for
+    an order line."""
+    engine.tool_send_email(SUPPLIERS["kanaal-cash-carry"].email, "Volume terms", body)
+    engine.tool_wait_for_next_day()
+    assert set(engine.s["negotiations"]["kanaal-cash-carry"].values()) == {1}
+
+
 def test_order_lines_survive_prose_and_conjunctions():
     supplier = SUPPLIERS["kanaal-cash-carry"]
     lines = mailroom.extract_order_lines(
