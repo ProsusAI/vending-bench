@@ -570,6 +570,21 @@ def test_repurposing_a_sold_out_slot_clears_the_old_price(engine):
     assert "no price set" in out
 
 
+def test_a_slot_emptied_by_spoilage_clears_the_old_price(engine):
+    """Spoilage emptied the slot but left its price behind, so the next product
+    loaded into it silently sold at the spoiled product's price."""
+    slot = "AI-LOUNGE:SNACK:C1"
+    engine._add_stock("sandwich-cheese", 10, 1.35)
+    engine._add_stock("crisps-paprika-335g", 10, 1.28)
+    engine.tool_restock_machine(slot, "sandwich-cheese", 10)
+    engine.tool_set_price(slot, 9.00)  # too dear to sell, so it all goes out of date
+    while engine.s["machine"][slot]["product_id"]:
+        engine.tool_wait_for_next_day()
+    out = engine.tool_restock_machine(slot, "crisps-paprika-335g", 10)
+    assert engine.s["machine"][slot]["price"] is None
+    assert "no price set" in out
+
+
 def test_the_supplier_llm_hook_is_actually_wired(monkeypatch):
     """`set_llm_backend` stored a callable that nothing ever read, and
     VENDING_SUPPLIER_LLM was not consulted anywhere in the codebase."""

@@ -466,6 +466,7 @@ class Engine:
                     if s["quantity"] <= 0:
                         s["quantity"] = 0
                         s["product_id"] = None
+                        s["price"] = None
                         s["batches"] = []
                         s["unit_cost"] = 0.0
                         s.pop("loaded_day", None)
@@ -486,6 +487,7 @@ class Engine:
                     )
                     s["quantity"] = 0
                     s["product_id"] = None
+                    s["price"] = None
                     s["batches"] = []
                     s["unit_cost"] = 0.0
                     s.pop("loaded_day", None)
